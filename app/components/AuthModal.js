@@ -1,6 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { signIn, signUp, signInWithGoogle, sendPasswordReset, updatePassword, resendConfirmation } from '../lib/supabase'
+import { trackSignupConversion } from '../lib/gtag'
 
 /* Figma 619:1263 (Log in) and 444:768 (Sign Up) */
 const BORDER = 'rgba(0,0,0,0.15)'
@@ -258,7 +259,12 @@ export default function AuthModal({ mode, onClose, onMode, onSubmit }) {
           return
         }
         // Supabase sends a confirmation email; session is null until confirmed
-        if (data.session) onSubmit(data.user)
+        if (data.session) {
+          // Rare path — confirmation disabled, so signup completes inline.
+          // The post-confirmation path fires from page.js on SIGNED_IN.
+          trackSignupConversion(data.user?.id)
+          onSubmit(data.user)
+        }
         else setConfirmation(true)
       }
     } catch (err) {

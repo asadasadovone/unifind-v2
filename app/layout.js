@@ -1,4 +1,6 @@
+import Script from 'next/script'
 import './globals.css'
+import { GOOGLE_ADS_ID } from './lib/gtag'
 
 export const metadata = {
   title: 'UniAsk — Find Your University',
@@ -14,7 +16,22 @@ export default function RootLayout({ children }) {
           rel="stylesheet"
         />
       </head>
-      <body>{children}</body>
+      <body>
+        <Script
+          src={`https://www.googletagmanager.com/gtag/js?id=${GOOGLE_ADS_ID}`}
+          strategy="afterInteractive"
+        />
+        <Script id="google-ads-init" strategy="afterInteractive">
+          {`
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){dataLayer.push(arguments);}
+            window.gtag = gtag;
+            gtag('js', new Date());
+            gtag('config', '${GOOGLE_ADS_ID}');
+          `}
+        </Script>
+        {children}
+      </body>
     </html>
   )
 }

@@ -15,6 +15,7 @@ import AuthModal from './components/AuthModal'
 import ChatScreen from './components/ChatScreen'
 import { supabase, signOut } from './lib/supabase'
 import { syncUserData, saveUserData, K } from './lib/user-data'
+import { trackSignupConversion } from './lib/gtag'
 
 const DEFAULT_FILTERS = {
   field: '',
@@ -133,6 +134,24 @@ export default function App() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null)
       if (event === 'PASSWORD_RECOVERY') openReset({ clean: true })
+      if (confirmed && event === 'SIGNED_IN' && session?.user) {
+        // Fire Google Ads signup conversion only for brand-new accounts.
+        // Gate: the user arrived via /auth/callback (?confirmed=1) AND
+        // their account is less than 30 minutes old. The window has to
+        // be this generous because the dominant signup path is email
+        // confirmation — the user often opens the inbox minutes or even
+        // tens of minutes later, so a tight window (seconds or a couple
+        // of minutes) would silently miss nearly every real signup.
+        // 30 min comfortably covers inbox delay without catching anyone
+        // who signed up on another day. Returning Google sign-ins have
+        // an old created_at and never match. The localStorage dedup key
+        // in trackSignupConversion is the real guard against double fire.
+        const u = session.user
+        const created = u.created_at ? Date.parse(u.created_at) : NaN
+        const isNewUser =
+          Number.isFinite(created) && Date.now() - created < 30 * 60_000
+        if (isNewUser) trackSignupConversion(u.id)
+      }
       if (confirmed && event === 'SIGNED_IN') {
         showToast('✓ Email confirmed — you are signed in')
         cleanUrl()
