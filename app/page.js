@@ -16,6 +16,12 @@ import ChatScreen from './components/ChatScreen'
 import { supabase, signOut } from './lib/supabase'
 import { syncUserData, saveUserData, K } from './lib/user-data'
 import { trackSignupConversion } from './lib/gtag'
+import {
+  trackSearchPerformed,
+  trackChatOpened,
+  trackSignupCompleted,
+  trackProgramSaved,
+} from './lib/analytics'
 
 const DEFAULT_FILTERS = {
   field: '',
@@ -150,7 +156,15 @@ export default function App() {
         const created = u.created_at ? Date.parse(u.created_at) : NaN
         const isNewUser =
           Number.isFinite(created) && Date.now() - created < 30 * 60_000
-        if (isNewUser) trackSignupConversion(u.id)
+        if (isNewUser) {
+          trackSignupConversion(u.id)
+          const provider =
+            u.app_metadata?.provider ||
+            u.identities?.[0]?.provider ||
+            'email'
+          const method = provider === 'google' ? 'google' : 'email'
+          trackSignupCompleted({ method })
+        }
       }
       if (confirmed && event === 'SIGNED_IN') {
         showToast('✓ Email confirmed — you are signed in')
@@ -206,6 +220,12 @@ Reply ONLY with a valid JSON array of exactly 10 items, no markdown, no explanat
   }
 
   const handleSearch = async () => {
+    trackSearchPerformed({
+      field: filters.field,
+      country: filters.country,
+      level: Array.isArray(filters.degree) ? filters.degree.join(',') : filters.degree,
+      tuitionMax: Array.isArray(filters.tuition) ? filters.tuition[1] : undefined,
+    })
     setScreen('results')
     setIsLoading(true)
     setApiResults(null)
@@ -356,6 +376,7 @@ Reply ONLY with a valid JSON array of exactly 10 items, no markdown, no explanat
       if (msgs) localStorage.setItem(ACTIVE_CHAT_MESSAGES, JSON.stringify(msgs))
       else localStorage.removeItem(ACTIVE_CHAT_MESSAGES)
     } catch {}
+    trackChatOpened({ programId: uni?.id || uni?.name || null })
     setChatMessages(msgs)
     setChatUni(uni)
     // ChatScreen seeds its transcript once at mount, so every open gets a new
@@ -380,6 +401,8 @@ Reply ONLY with a valid JSON array of exactly 10 items, no markdown, no explanat
     const updated = exists ? savedPrograms.filter(p => p.name !== uni.name) : [...savedPrograms, uni]
     setSavedPrograms(updated)
     saveUserData(K.SAVED_PROGRAMS, updated, { userId: user.id, onError: onSyncError })
+    // Fire program_saved only on the add path, not the un-save.
+    if (!exists) trackProgramSaved({ programId: uni?.id || uni?.name || null })
     showToast(exists ? 'Removed from My Programs' : '✓ Saved to My Programs')
   }
 

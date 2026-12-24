@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { signIn, signUp, signInWithGoogle, sendPasswordReset, updatePassword, resendConfirmation } from '../lib/supabase'
 import { trackSignupConversion } from '../lib/gtag'
+import { trackSignupStarted } from '../lib/analytics'
 
 /* Figma 619:1263 (Log in) and 444:768 (Sign Up) */
 const BORDER = 'rgba(0,0,0,0.15)'
@@ -181,6 +182,9 @@ export default function AuthModal({ mode, onClose, onMode, onSubmit }) {
   const handleGoogle = async () => {
     setErrors({})
     setGoogleLoading(true)
+    // Google OAuth is the entry for both new accounts and returning sign-ins;
+    // fire the "started" ping only when the user is on a signup view, not login.
+    if (!isLogin) trackSignupStarted({ method: 'google' })
     try {
       const { error } = await signInWithGoogle()
       if (error) throw error
@@ -248,6 +252,7 @@ export default function AuthModal({ mode, onClose, onMode, onSubmit }) {
         if (error) throw error
         onSubmit(data.user)
       } else {
+        trackSignupStarted({ method: 'email' })
         const { data, error } = await signUp(email, password, name)
         if (error) throw error
         // When the address is already registered, Supabase returns a decoy

@@ -1,6 +1,7 @@
 import Script from 'next/script'
 import './globals.css'
 import { GOOGLE_ADS_ID } from './lib/gtag'
+import AnalyticsProvider from './components/AnalyticsProvider'
 
 export const metadata = {
   title: 'UniAsk — Find Your University',
@@ -30,6 +31,7 @@ export default function RootLayout({ children }) {
             gtag('config', '${GOOGLE_ADS_ID}');
           `}
         </Script>
+        <AnalyticsProvider />
         {children}
       </body>
     </html>

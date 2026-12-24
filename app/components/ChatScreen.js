@@ -2,6 +2,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { Logo } from './Icons'
 import { useIsMobile } from './SiteChrome'
+import { trackChatMessageSent, getAnonSessionId } from '../lib/analytics'
+import { supabase } from '../lib/supabase'
 
 // ── ICONS (module scope) ──────────────────────────────────────────────────────
 
@@ -311,6 +313,10 @@ export default function ChatScreen({
     if ((!txt.trim() && images.length === 0) || streaming) return
     const userMsg = { role: 'user', content: txt.trim() || '[Image attached]' }
     const history = [...messages, userMsg]
+    // Index of this user message within the current chat (1-based). Used
+    // only as a count — the message body itself is never sent to analytics.
+    const userMessageIndex = history.filter(m => m.role === 'user').length
+    trackChatMessageSent({ messageIndex: userMessageIndex })
     setMessages(history)
     setInput('')
     setImages([])
@@ -318,6 +324,7 @@ export default function ChatScreen({
     setStreaming(true)
     setMessages(prev => [...prev, { role: 'assistant', content: '' }])
     try {
+      const { data: { session } } = await supabase.auth.getSession()
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -326,6 +333,12 @@ export default function ChatScreen({
           uniName: uni?.name,
           field: uni?.field,
           location: [uni?.city, uni?.country].filter(Boolean).join(', '),
+          // Metadata for ai_usage logging. The route logs counts only, no
+          // message content, and a failed insert never breaks the response.
+          programId: uni?.id || uni?.name || null,
+          messageIndex: userMessageIndex,
+          sessionId: getAnonSessionId(),
+          userId: session?.user?.id || null,
         })
       })
       if (!res.ok) throw new Error()
