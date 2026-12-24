@@ -11,92 +11,42 @@ const COST = {
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-// This page needs to read ai_usage with RLS bypassed. The anon key cannot
-// select (by design in the migration); the SUPABASE_SERVICE_ROLE_KEY env var
-// is what makes it work.
-function adminClient() {
+// Uses the public anon key. RLS blocks SELECT on ai_usage; the data comes
+// from the security-definer function admin_usage_stats, which verifies the
+// shared token against the admin_config table before returning anything.
+function anonClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!url || !key) return null
   return createClient(url, key, { auth: { persistSession: false } })
 }
 
-async function windowStats(client, sinceIso) {
-  const { data: usage, error: usageErr } = await client
-    .from('ai_usage')
-    .select('user_id, session_id, input_tokens, output_tokens')
-    .gte('created_at', sinceIso)
-  if (usageErr) throw usageErr
-
-  const totalInput = usage.reduce((n, r) => n + (r.input_tokens || 0), 0)
-  const totalOutput = usage.reduce((n, r) => n + (r.output_tokens || 0), 0)
-  const costUsd =
-    (totalInput / 1_000_000) * COST.input_per_1m_usd +
-    (totalOutput / 1_000_000) * COST.output_per_1m_usd
-
-  const chattingUsers = new Set(usage.filter(r => r.user_id).map(r => r.user_id))
-
-  // Median messages per chat. A "chat" is grouped by (user_id or session_id).
-  const chatCounts = new Map()
-  for (const r of usage) {
-    const key = r.user_id || r.session_id || '_'
-    chatCounts.set(key, (chatCounts.get(key) || 0) + 1)
-  }
-  const counts = [...chatCounts.values()].sort((a, b) => a - b)
-  const median = counts.length === 0 ? 0
-    : counts.length % 2 === 1 ? counts[(counts.length - 1) / 2]
-    : (counts[counts.length / 2 - 1] + counts[counts.length / 2]) / 2
-
-  const anonMessages = usage.filter(r => !r.user_id).length
-  const signedInMessages = usage.filter(r => r.user_id).length
-
-  // Top 10 users by combined token spend.
-  const perUser = new Map()
-  for (const r of usage) {
-    if (!r.user_id) continue
-    const cur = perUser.get(r.user_id) || { input: 0, output: 0 }
-    cur.input += r.input_tokens || 0
-    cur.output += r.output_tokens || 0
-    perUser.set(r.user_id, cur)
-  }
-  const topUsers = [...perUser.entries()]
-    .map(([userId, t]) => {
-      const usd =
-        (t.input / 1_000_000) * COST.input_per_1m_usd +
-        (t.output / 1_000_000) * COST.output_per_1m_usd
-      return { userId, input: t.input, output: t.output, usd }
-    })
-    .sort((a, b) => b.usd - a.usd)
-    .slice(0, 10)
-
-  // Signups within the window: count user_ids whose first ai_usage row is
-  // in this window AND who did not appear earlier. Without a profiles table
-  // we approximate via earliest-seen, which matches the "signed-in users
-  // active this window" intent for stats purposes.
-  const { data: earliestRows, error: earliestErr } = await client
-    .from('ai_usage')
-    .select('user_id, created_at')
-    .not('user_id', 'is', null)
-    .order('created_at', { ascending: true })
-  if (earliestErr) throw earliestErr
-  const firstSeen = new Map()
-  for (const r of earliestRows) {
-    if (!firstSeen.has(r.user_id)) firstSeen.set(r.user_id, r.created_at)
-  }
-  const sinceMs = Date.parse(sinceIso)
-  const signups = [...firstSeen.values()].filter(t => Date.parse(t) >= sinceMs).length
-
+function totalsFromRpc(row) {
+  const input = Number(row?.input_tokens || 0)
+  const output = Number(row?.output_tokens || 0)
+  const topUsers = Array.isArray(row?.top_users) ? row.top_users : []
   return {
-    signups,
-    chattingUsers: chattingUsers.size,
-    totalMessages: usage.length,
-    medianPerChat: median,
-    totalInput,
-    totalOutput,
-    costUsd,
-    topUsers,
-    anonMessages,
-    signedInMessages,
+    signups:         Number(row?.signups || 0),
+    chattingUsers:   Number(row?.chatting_users || 0),
+    totalMessages:   Number(row?.total_messages || 0),
+    medianPerChat:   Number(row?.median_messages_per_chat || 0),
+    totalInput:      input,
+    totalOutput:     output,
+    costUsd:         (input / 1_000_000) * COST.input_per_1m_usd
+                   + (output / 1_000_000) * COST.output_per_1m_usd,
+    anonMessages:    Number(row?.anon_messages || 0),
+    signedInMessages: Number(row?.signed_in_messages || 0),
+    topUsers: topUsers.map(u => {
+      const i = Number(u?.input_tokens || 0)
+      const o = Number(u?.output_tokens || 0)
+      return {
+        userId: u?.user_id,
+        input:  i,
+        output: o,
+        usd:   (i / 1_000_000) * COST.input_per_1m_usd
+             + (o / 1_000_000) * COST.output_per_1m_usd,
+      }
+    }),
   }
 }
 
@@ -182,32 +132,30 @@ export default async function AdminStatsPage({ searchParams }) {
   const expected = process.env.ADMIN_STATS_TOKEN
   const provided = typeof searchParams?.token === 'string' ? searchParams.token : ''
   // Both a missing env var and a wrong token yield the same 404 — nothing
-  // about this page should be enumerable from the outside.
+  // about this page should be enumerable from the outside. The RPC does a
+  // second token check against admin_config, so the env var and the DB
+  // token must both match for data to come back.
   if (!expected || provided !== expected) notFound()
 
-  const client = adminClient()
-  if (!client) {
-    return (
-      <main style={{ maxWidth: 900, margin: '40px auto', padding: '0 20px', fontFamily: 'Geist, sans-serif' }}>
-        <h1 style={{ fontSize: 22 }}>Stats</h1>
-        <p style={{ color: '#b00020' }}>
-          SUPABASE_SERVICE_ROLE_KEY is not set in the environment, so this page
-          cannot read ai_usage (RLS blocks the anon key by design). Add the
-          service role key in Vercel and reload.
-        </p>
-      </main>
-    )
-  }
-
-  const now = Date.now()
-  const iso7 = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString()
-  const iso30 = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
-
+  const client = anonClient()
   let s7, s30, err = null
-  try {
-    ;[s7, s30] = await Promise.all([windowStats(client, iso7), windowStats(client, iso30)])
-  } catch (e) {
-    err = e?.message || String(e)
+  if (!client) {
+    err = 'NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY not set.'
+  } else {
+    try {
+      const [r7, r30] = await Promise.all([
+        client.rpc('admin_usage_stats', { p_token: provided, p_days: 7 }),
+        client.rpc('admin_usage_stats', { p_token: provided, p_days: 30 }),
+      ])
+      if (r7.error) throw r7.error
+      if (r30.error) throw r30.error
+      s7 = totalsFromRpc(r7.data)
+      s30 = totalsFromRpc(r30.data)
+    } catch (e) {
+      // 'forbidden' means the DB-side token in admin_config does not match
+      // what the env var contains — surface it so the operator can fix it.
+      err = e?.message || String(e)
+    }
   }
 
   return (
