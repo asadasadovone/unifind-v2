@@ -18,7 +18,6 @@ export function initAnalytics() {
       // chat input and form fields are not captured verbatim.
       session_recording: {
         maskAllInputs: true,
-        maskTextSelector: '*',
       },
       capture_pageview: true,
       autocapture: true,
