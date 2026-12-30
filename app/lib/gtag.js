@@ -4,9 +4,12 @@
 export const GOOGLE_ADS_ID =
   process.env.NEXT_PUBLIC_GOOGLE_ADS_ID || 'AW-18653228208'
 
-export const GOOGLE_ADS_SIGNUP_LABEL =
-  process.env.NEXT_PUBLIC_GOOGLE_ADS_SIGNUP_LABEL ||
-  'AW-18653228208/OcYRCMrKqdMdELDZxr5F'
+// Pinned, not read from the environment. This string is public anyway (it
+// ships in the browser bundle), and an environment variable only adds a way
+// for a typo in a dashboard to silently stop conversion measurement with no
+// error anywhere. Verified character for character against the event snippet
+// Google Ads shows under the Sign-up conversion action.
+export const GOOGLE_ADS_SIGNUP_LABEL = 'AW-18653228208/OcYRCMrKqdMdELDZxr5F'
 
 const DEDUP_PREFIX = 'uniask_signup_conv_'
 

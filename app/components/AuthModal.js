@@ -263,11 +263,17 @@ export default function AuthModal({ mode, onClose, onMode, onSubmit }) {
           setErrors({ email: 'This email already has an account. Log in instead, or reset your password.' })
           return
         }
+        // The account exists in Supabase from here on, confirmed or not, so
+        // this is the moment the visit turned into a signup. Firing only
+        // after the confirmation link drops everyone who never opens the
+        // email, which is most people — that is why Google Ads recorded
+        // zero conversions against real signups. The localStorage dedup in
+        // trackSignupConversion keeps the later SIGNED_IN path from
+        // counting the same account twice.
+        trackSignupConversion(data.user?.id)
         // Supabase sends a confirmation email; session is null until confirmed
         if (data.session) {
           // Rare path — confirmation disabled, so signup completes inline.
-          // The post-confirmation path fires from page.js on SIGNED_IN.
-          trackSignupConversion(data.user?.id)
           onSubmit(data.user)
         }
         else setConfirmation(true)
